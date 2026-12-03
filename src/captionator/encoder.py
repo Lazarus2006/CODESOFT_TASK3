@@ -1,7 +1,7 @@
 import torch
 import torch.nn as nn
 
-from PIL import Image
+from PIL import Image, ImageOps
 from torchvision.models import resnet101, ResNet101_Weights
 
 
@@ -13,7 +13,6 @@ class ResNet101Encoder(nn.Module):
         weights = ResNet101_Weights.IMAGENET1K_V2
         backbone = resnet101(weights=weights)
 
-        # Spatial feature extraction.
         self.features = nn.Sequential(
             backbone.conv1,
             backbone.bn1,
@@ -25,48 +24,60 @@ class ResNet101Encoder(nn.Module):
             backbone.layer4,
         )
 
-        # Original ImageNet classification components.
         self.avgpool = backbone.avgpool
         self.fc = backbone.fc
 
-        # ImageNet's 1000 class labels.
-        self.categories = weights.meta["categories"]
-
-        # Exact preprocessing used by pretrained ResNet101.
+        self.categories = list(weights.meta["categories"])
         self.transform = weights.transforms()
 
         self.feature_dim = 2048
+        self.num_regions = 49
 
-        # Freeze the complete pretrained encoder.
         for parameter in self.parameters():
             parameter.requires_grad = False
 
         self.eval()
+
+    def train(self, mode=True):
+        return super().train(False)
 
     def preprocess(self, image: Image.Image) -> torch.Tensor:
 
         if not isinstance(image, Image.Image):
             raise TypeError("Expected a PIL Image.")
 
-        image = image.convert("RGB")
+        image = ImageOps.exif_transpose(image)
 
-        return self.transform(image)
+        has_alpha = image.mode in ("RGBA", "LA") or (
+            image.mode == "P" and "transparency" in image.info
+        )
 
-    def forward(
-        self,
-        images: torch.Tensor,
-        return_predictions: bool = False
-    ):
+        if has_alpha:
+            rgba = image.convert("RGBA")
+            background = Image.new("RGBA", rgba.size, (255, 255, 255, 255))
+            image = Image.alpha_composite(background, rgba)
 
-        # Extract the shared convolutional feature maps.
-        feature_maps = self.features(images)
+        return self.transform(image.convert("RGB"))
 
-        if feature_maps.shape[1:] != (2048, 7, 7):
+    def forward(self, images: torch.Tensor, return_predictions: bool = False):
+
+        with torch.autocast(
+            device_type=images.device.type,
+            dtype=torch.float16,
+            enabled=images.is_cuda
+        ):
+            feature_maps = self.features(images)
+
+        feature_maps = feature_maps.float()
+
+        channels = feature_maps.shape[1]
+        regions = feature_maps.shape[2] * feature_maps.shape[3]
+
+        if channels != self.feature_dim or regions != self.num_regions:
             raise RuntimeError(
-                f"Unexpected feature shape: {feature_maps.shape}"
+                f"Unexpected feature shape: {tuple(feature_maps.shape)}"
             )
 
-        # Convert spatial maps into 49 feature vectors.
         spatial_features = (
             feature_maps
             .flatten(2)
@@ -74,23 +85,15 @@ class ResNet101Encoder(nn.Module):
             .contiguous()
         )
 
-        # Normal operation: return features for the caption decoder.
         if not return_predictions:
             return spatial_features
 
-        # ImageNet classification using the same feature maps.
-        pooled_features = self.avgpool(feature_maps)
-
-        pooled_features = torch.flatten(
-            pooled_features,
-            start_dim=1
-        )
-
-        logits = self.fc(pooled_features)
+        pooled_features = torch.flatten(self.avgpool(feature_maps), 1)
 
         probabilities = torch.softmax(
-            logits.float(),
+            self.fc(pooled_features).float(),
             dim=1
         )
 
         return spatial_features, probabilities
+    

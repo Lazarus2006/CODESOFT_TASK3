@@ -32,11 +32,7 @@ def get_token_index(
     default
 ):
 
-    config_value = get_config_value(
-        config,
-        config_names,
-        None
-    )
+    config_value = get_config_value(config, config_names, None)
 
     if config_value is not None:
         return int(config_value)
@@ -58,7 +54,7 @@ def get_token_index(
 
 class Captionator:
 
-    def __init__(self, model_path=None, device=None):
+    def __init__(self, model_path=None, device=None, beam_size=5):
 
         project_root = Path(__file__).resolve().parents[2]
 
@@ -77,14 +73,10 @@ class Captionator:
             )
 
         if device is None:
-
-            device = (
-                "cuda"
-                if torch.cuda.is_available()
-                else "cpu"
-            )
+            device = "cuda" if torch.cuda.is_available() else "cpu"
 
         self.device = torch.device(device)
+        self.beam_size = int(beam_size)
 
         bundle = torch.load(
             model_path,
@@ -92,11 +84,7 @@ class Captionator:
             weights_only=True
         )
 
-        required_keys = {
-            "model_state_dict",
-            "word2idx",
-            "config"
-        }
+        required_keys = {"model_state_dict", "word2idx", "config"}
 
         missing_keys = required_keys.difference(bundle.keys())
 
@@ -116,73 +104,35 @@ class Captionator:
         }
 
         config = bundle["config"]
+        self.config = dict(config)
+        self.training = dict(bundle.get("training", {}))
 
-        # Special tokens.
         self.pad_idx = get_token_index(
-            config,
-            self.word2idx,
-            ["pad_idx"],
-            ["<PAD>"],
-            0
+            config, self.word2idx, ["pad_idx"], ["<PAD>"], 0
         )
 
         self.start_idx = get_token_index(
-            config,
-            self.word2idx,
-            ["start_idx"],
-            ["<START>"],
-            1
+            config, self.word2idx, ["start_idx"], ["<START>"], 1
         )
 
         self.end_idx = get_token_index(
-            config,
-            self.word2idx,
-            ["end_idx"],
-            ["<END>"],
-            2
+            config, self.word2idx, ["end_idx"], ["<END>"], 2
         )
 
-        # Model architecture.
-        feature_dim = int(get_config_value(
-            config,
-            ["feature_dim"],
-            2048
-        ))
+        self.unk_idx = get_token_index(
+            config, self.word2idx, ["unk_idx"], ["<UNK>"], None
+        )
 
-        embedding_dim = int(get_config_value(
-            config,
-            ["embedding_dim"],
-            256
-        ))
+        feature_dim = int(get_config_value(config, ["feature_dim"], 2048))
+        embedding_dim = int(get_config_value(config, ["embedding_dim"], 256))
+        hidden_dim = int(get_config_value(config, ["hidden_dim"], 512))
+        attention_dim = int(get_config_value(config, ["attention_dim"], 512))
+        dropout = float(get_config_value(config, ["dropout"], 0.4))
 
-        hidden_dim = int(get_config_value(
-            config,
-            ["hidden_dim"],
-            512
-        ))
+        self.max_length = int(get_config_value(config, ["max_length"], 40))
 
-        attention_dim = int(get_config_value(
-            config,
-            ["attention_dim"],
-            512
-        ))
-
-        dropout = float(get_config_value(
-            config,
-            ["dropout"],
-            0.4
-        ))
-
-        self.max_length = int(get_config_value(
-            config,
-            ["max_length"],
-            40
-        ))
-
-        # Load ResNet101 encoder.
         self.encoder = ResNet101Encoder().to(self.device)
 
-        # Load attention-LSTM decoder.
         self.decoder = AttentionCaptioner(
             vocab_size=len(self.word2idx),
             pad_idx=self.pad_idx,
@@ -193,17 +143,51 @@ class Captionator:
             dropout=dropout
         ).to(self.device)
 
-        # Load trained decoder weights.
-        self.decoder.load_state_dict(
-            bundle["model_state_dict"],
-            strict=True
-        )
+        self.decoder.load_state_dict(bundle["model_state_dict"], strict=True)
 
         self.encoder.eval()
         self.decoder.eval()
 
         print(f"Captionator loaded on: {self.device}")
         print(f"Vocabulary size: {len(self.word2idx)}")
+
+    def info(self) -> dict:
+
+        encoder_params = sum(p.numel() for p in self.encoder.parameters())
+        decoder_params = sum(p.numel() for p in self.decoder.parameters())
+
+        details = {
+            "Model": "ResNet-101 + Attention LSTM",
+            "Encoder": "ResNet-101 (ImageNet V2), frozen, 7x7x2048 features",
+            "Decoder": (
+                f"Additive attention + LSTM, "
+                f"{self.config.get('hidden_dim', 512)} hidden, "
+                f"{self.config.get('embedding_dim', 256)} embed"
+            ),
+            "Vocabulary": (
+                f"{len(self.word2idx):,} words "
+                f"({self.config.get('dataset', 'Flickr30k')})"
+            ),
+            "Decoding": (
+                f"Beam search, width {self.beam_size}"
+                if self.beam_size > 1
+                else "Greedy"
+            ),
+            "Parameters": (
+                f"{encoder_params / 1e6:.1f}M encoder, "
+                f"{decoder_params / 1e6:.1f}M decoder"
+            ),
+        }
+
+        if "best_epoch" in self.training and "validation_loss" in self.training:
+            details["Training"] = (
+                f"best epoch {self.training['best_epoch']}, "
+                f"val loss {float(self.training['validation_loss']):.3f}"
+            )
+
+        details["Device"] = str(self.device)
+
+        return details
 
     def _prepare_image(self, image):
 
@@ -217,61 +201,79 @@ class Captionator:
                 )
 
             with Image.open(image_path) as opened_image:
-                image = opened_image.convert("RGB")
+                image_tensor = self.encoder.preprocess(opened_image)
 
         elif isinstance(image, Image.Image):
 
-            image = image.convert("RGB")
+            image_tensor = self.encoder.preprocess(image)
 
         else:
 
-            raise TypeError(
-                "Image must be a file path or a PIL Image."
-            )
+            raise TypeError("Image must be a file path or a PIL Image.")
 
-        image_tensor = self.encoder.preprocess(image)
+        return image_tensor.unsqueeze(0).to(self.device)
 
-        image_tensor = image_tensor.unsqueeze(0).to(
-            self.device
+    @staticmethod
+    def _format_caption(words):
+
+        text = " ".join(words).strip()
+
+        if not text:
+            return ""
+
+        return text[0].upper() + text[1:] + "."
+
+    def _caption_from_features(self, features, beam_size=None):
+
+        token_ids = self.decoder.beam_search(
+            features=features,
+            start_idx=self.start_idx,
+            end_idx=self.end_idx,
+            pad_idx=self.pad_idx,
+            unk_idx=self.unk_idx,
+            beam_size=beam_size or self.beam_size,
+            max_length=self.max_length
         )
 
-        return image_tensor
+        words = [self.idx2word.get(token_id, "") for token_id in token_ids]
+
+        return self._format_caption(words)
 
     @torch.inference_mode()
-    def generate(self, image) -> str:
+    def generate(self, image, beam_size=None) -> str:
 
         image_tensor = self._prepare_image(image)
 
         features = self.encoder(image_tensor)
 
-        captions = self.decoder.generate(
-            features=features,
-            idx2word=self.idx2word,
-            start_idx=self.start_idx,
-            end_idx=self.end_idx,
-            pad_idx=self.pad_idx,
-            max_length=self.max_length
-        )
-
-        return captions[0]
+        return self._caption_from_features(features, beam_size)
 
     @torch.inference_mode()
-    def analyze(self, image) -> dict:
-        """
-        Return the generated caption and all ImageNet predictions.
-        """
+    def analyze(self, image, beam_size=None, top_k=10) -> dict:
 
         image_tensor = self._prepare_image(image)
 
-        # Extract shared features and classification probabilities.
-        features, probabilities = self.encoder(image_tensor,return_predictions=True)
-        captions = self.decoder.generate(features=features,idx2word=self.idx2word,start_idx=self.start_idx,end_idx=self.end_idx,pad_idx=self.pad_idx,max_length=self.max_length)
-        scores, indices = torch.topk(probabilities[0],k=10,largest=True,sorted=True)
+        features, probabilities = self.encoder(
+            image_tensor,
+            return_predictions=True
+        )
+
+        caption = self._caption_from_features(features, beam_size)
+
+        scores, indices = torch.topk(probabilities[0], k=top_k)
+
         predictions = []
 
-        for score, index in zip(scores, indices):
-            class_id = index.item()
-            confidence = score.item()
-            predictions.append({"class_id": class_id,"label": self.encoder.categories[class_id],"score": confidence,"percentage": confidence * 100})
+        for score, index in zip(scores.tolist(), indices.tolist()):
+            predictions.append({
+                "class_id": index,
+                "label": self.encoder.categories[index],
+                "score": score,
+                "percentage": score * 100
+            })
 
-        return {"caption": captions[0],"top_prediction": predictions[0],"predictions": predictions}
+        return {
+            "caption": caption,
+            "top_prediction": predictions[0],
+            "predictions": predictions
+        }
