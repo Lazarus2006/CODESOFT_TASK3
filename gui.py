@@ -1,9 +1,14 @@
-from PyQt5.QtWidgets import QMainWindow , QWidget , QApplication , QHBoxLayout , QVBoxLayout , QLabel , QFrame , QFileDialog , QPushButton, QMessageBox, QProgressBar, QScrollArea, QShortcut, QSizePolicy
+from PyQt5.QtWidgets import QMainWindow, QWidget, QApplication, QHBoxLayout, QVBoxLayout,QLabel, QFrame, QFileDialog, QPushButton, QMessageBox,QProgressBar, QScrollArea, QShortcut, QSizePolicy
 from PyQt5.QtCore import Qt, pyqtSignal, QThread
 from PyQt5.QtGui import QPixmap, QImageReader, QKeySequence
+from src.captionator.infer import run_inference
+from src.captionator.pipeline import Captionator
 import sys
-from captionator.infer import run_inference
-from captionator.pipeline import Captionator
+import os
+
+os.environ["QT_AUTO_SCREEN_SCALE_FACTOR"] = "1"
+os.environ["QT_ENABLE_HIGHDPI_SCALING"] = "1"
+
 
 
 
@@ -12,7 +17,7 @@ from captionator.pipeline import Captionator
 class imageholder(QLabel):
     imageChanged = pyqtSignal(bool)
 
-    def __init__(self , parent= None):
+    def __init__(self, parent=None):
         super().__init__(parent)
         self.image_path = None
         self.original_pixmap = None
@@ -72,7 +77,7 @@ class imageholder(QLabel):
                     "The selected file is not a valid or readable image.",
                 )
 
-    def load_image(self , file_path):
+    def load_image(self, file_path):
         reader = QImageReader(file_path)
         reader.setAutoTransform(True)
         image = reader.read()
@@ -115,7 +120,6 @@ class imageholder(QLabel):
             self.setPixmap(scaled_pixmap)
 
 
-
 class Worker(QThread):
     done = pyqtSignal(dict)
     failed = pyqtSignal(str)
@@ -130,7 +134,6 @@ class Worker(QThread):
             self.done.emit(run_inference(self.path, self.pipeline))
         except Exception as e:
             self.failed.emit(str(e))
-
 
 
 class Button_box(QVBoxLayout):
@@ -158,7 +161,6 @@ class Button_box(QVBoxLayout):
         self.addWidget(self.change_img_btn)
 
 
-
 class Prediction_box(QFrame):
     toggled = pyqtSignal(bool)
 
@@ -172,7 +174,7 @@ class Prediction_box(QFrame):
         layout.setContentsMargins(16, 14, 16, 16)
         layout.setSpacing(8)
 
-        title = QLabel("TOP PREDICTION")
+        title = QLabel("TOP PREDICTIONS")
         title.setObjectName("cardtitle")
 
         self.top_label = QLabel("No prediction yet")
@@ -240,6 +242,8 @@ class Prediction_box(QFrame):
         return f"{percentage:.2f}%"
 
     def set_predictions(self, predictions):
+        if not predictions:
+            return
         top = predictions[0]
         label = top["label"]
         self.top_label.setText(label[:1].upper() + label[1:])
@@ -285,7 +289,6 @@ class Prediction_box(QFrame):
         self.toggled.emit(self.expanded)
 
 
-
 class Info_box(QFrame):
     def __init__(self, details, parent=None):
         super().__init__(parent)
@@ -314,11 +317,10 @@ class Info_box(QFrame):
         layout.addStretch(1)
 
 
-
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setGeometry(300 , 100, 1100 , 900)
+        self.setGeometry(300, 100, 1100, 900)
         self.setMinimumSize(1000, 780)
         self.busy = False
         self.worker = None
@@ -330,8 +332,6 @@ class MainWindow(QMainWindow):
         self.info_box = Info_box(self.pipeline.info())
         self.image_frame.imageChanged.connect(self.update_image_controls)
         self.InitUi()
-
-
 
     def InitUi(self):
         self.Theme()
@@ -358,10 +358,10 @@ class MainWindow(QMainWindow):
         vbox7.setContentsMargins(0, 0, 0, 0)
 
         hbox1.addLayout(vbox6, 8)
-        vbox6.addLayout(vbox1 , 9)
-        vbox6.addLayout(vbox7 , 1)
+        vbox6.addLayout(vbox1, 9)
+        vbox6.addLayout(vbox7, 1)
 
-        hbox1.addLayout(vbox2 , 3)
+        hbox1.addLayout(vbox2, 3)
 
         self.btn_frame = QFrame()
         self.btn_frame.setObjectName("card")
@@ -473,20 +473,20 @@ class MainWindow(QMainWindow):
                 border: none;
                 color: #e6e9f0;
                 font-family: "Inter", "Fira Sans", "Segoe UI", "Ubuntu", sans-serif;
-                font-size: 13px;
+                font-size: 11pt;
             }
             QFrame#card QLabel#cardtitle {
                 color: #8b93a7;
-                font-size: 11px;
+                font-size: 9pt;
                 font-weight: 600;
                 letter-spacing: 1px;
             }
-            QFrame#card QLabel#caption { font-size: 18px; color: #f2f4f9; }
-            QFrame#card QLabel#toplabel { font-size: 20px; font-weight: 600; color: #f2f4f9; }
+            QFrame#card QLabel#caption { font-size: 14pt; color: #f2f4f9; }
+            QFrame#card QLabel#toplabel { font-size: 15pt; font-weight: 600; color: #f2f4f9; }
             QFrame#card QLabel#topconf { color: #8b93a7; }
             QFrame#card QLabel#rowname { color: #cfd4e1; }
             QFrame#card QLabel#rowpercent { color: #8b93a7; }
-            QFrame#card QLabel#info { color: #e6e9f0; font-size: 12px; }
+            QFrame#card QLabel#info { color: #e6e9f0; font-size: 10pt; }
 
             QFrame#card QPushButton {
                 background-color: #232a39;
@@ -494,7 +494,7 @@ class MainWindow(QMainWindow):
                 border: 1px solid #2f384b;
                 border-radius: 8px;
                 padding: 10px 14px;
-                font-size: 13px;
+                font-size: 10pt;
                 font-weight: 600;
             }
             QFrame#card QPushButton:hover { background-color: #2a3346; border-color: #3b4660; }
@@ -550,7 +550,7 @@ class MainWindow(QMainWindow):
                 border: 2px dashed #3a4357;
                 border-radius: 14px;
                 background-color: #131720;
-                font-size: 15px;
+                font-size: 12pt;
                 color: #7d869b;
             }
             QLabel#imageholder:hover { border-color: #5b7cff; background-color: #161b26; }
@@ -562,8 +562,12 @@ class MainWindow(QMainWindow):
         """)
 
 
-
 if __name__ == "__main__":
+    if hasattr(Qt, 'AA_EnableHighDpiScaling'):
+        QApplication.setAttribute(Qt.AA_EnableHighDpiScaling, True)
+    if hasattr(Qt, 'AA_UseHighDpiPixmaps'):
+        QApplication.setAttribute(Qt.AA_UseHighDpiPixmaps, True)
+
     app = QApplication(sys.argv)
     window = MainWindow()
     window.show()

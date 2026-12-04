@@ -9,5 +9,10 @@ samples/
 *.egg-info
 context.txt
 training.txt
+*.safetensors
+model.safetensors
 # Virtual environments
 .venv
+
+tokenizer.json
+*.safetensors

@@ -1,5 +1,9 @@
 {
-  "best_epoch": 12,
-  "validation_loss": 3.1152645617723467,
-  "training_loss": 2.6802139565808134
+    "model": "Salesforce/blip-image-captioning-large",
+    "training_steps": 4630,
+    "training_minutes": 180.0032660285632,
+    "best_validation_loss": 3.0152403593063353,
+    "training_records": 355340,
+    "validation_records": 54045,
+    "gpu_count": 2
 }
